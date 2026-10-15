@@ -8,14 +8,15 @@ import com.spaceagle17.iris_shader_folder.config.ConfigManager;
 import com.spaceagle17.iris_shader_folder.util.IrisLanguageAccess;
 import com.spaceagle17.iris_shader_folder.util.ShaderPatternUtil;
 import java.io.IOException;
-import java.io.InputStream;
 import java.io.InputStreamReader;
 import java.nio.charset.StandardCharsets;
+import java.nio.file.FileSystem;
+import java.nio.file.FileSystems;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.*;
-import java.util.zip.ZipEntry;
-import java.util.zip.ZipFile;
+import java.util.stream.Stream;
+import java.util.zip.ZipError;
 
 public class ShaderTooltipSystem implements ConfigManager.ConfigUpdateListener {
     private static ShaderTooltipSystem INSTANCE;
@@ -123,7 +124,7 @@ public class ShaderTooltipSystem implements ConfigManager.ConfigUpdateListener {
     /**
      * Resolves the shader pack's description, searching Iris lang files first
      * (active locale down to en_us) and {@code shaders/pack.json} as a fallback.
-     * Opens zipped packs at most once per call.
+     * Zipped packs are opened as a {@link FileSystem}, like Iris does, so both pack types share one code path.
      */
     private String getDescription(String shaderName) {
         if (descriptionCache.containsKey(shaderName)) {
@@ -133,38 +134,20 @@ public class ShaderTooltipSystem implements ConfigManager.ConfigUpdateListener {
         String description = null;
 
         try {
-            String baseName = shaderName;
-            if (baseName.toLowerCase().endsWith(".zip")) {
-                baseName = baseName.replace(".zip", "");
-            }
-
             List<String> codes = new ArrayList<>(IrisLanguageAccess.getActiveLanguageCodes());
             if (!codes.contains("en_us")) {
                 codes.add("en_us");
             }
 
-            Path folderPath = IrisShaderFolder.shaderpacks.resolve(baseName);
-            if (Files.isDirectory(folderPath)) {
-                description = getLangFileDescriptionFromFolder(folderPath, codes);
-                if (description == null || description.isEmpty()) {
-                    debugLog("Shader description not found in lang files for shader: " + baseName);
-                    description = getPackJsonDescriptionFromFolder(folderPath);
-                }
-            } else {
-                Path zipPath = IrisShaderFolder.shaderpacks.resolve(baseName + ".zip");
-                if (Files.exists(zipPath)) {
-                    try (ZipFile zipFile = new ZipFile(zipPath.toFile())) {
-                        description = getLangFileDescriptionFromZip(zipFile, codes);
-                        if (description == null || description.isEmpty()) {
-                            debugLog("Shader description not found in lang files for shader: " + baseName);
-                            description = getPackJsonDescriptionFromZip(zipFile, zipPath);
-                        }
-                    } catch (Exception e) {
-                        debugLog("Error reading shader pack zip: " + zipPath + ": " + e.getMessage());
-                    }
+            Path packPath = IrisShaderFolder.shaderpacks.resolve(shaderName);
+            if (Files.isDirectory(packPath)) {
+                description = getDescriptionFromShadersDir(packPath.resolve("shaders"), codes, shaderName);
+            } else if (shaderName.endsWith(".zip") && Files.exists(packPath)) {
+                try (FileSystem zipSystem = FileSystems.newFileSystem(packPath, ShaderTooltipSystem.class.getClassLoader())) {
+                    description = getDescriptionFromShadersDir(findZipShadersDir(zipSystem), codes, shaderName);
                 }
             }
-        } catch (Exception e) {
+        } catch (Exception | ZipError e) {
             debugLog("Error getting description for: " + shaderName + ": " + e.getMessage());
         }
 
@@ -172,10 +155,58 @@ public class ShaderTooltipSystem implements ConfigManager.ConfigUpdateListener {
         return description;
     }
 
-    private String getLangFileDescriptionFromFolder(Path folderPath, List<String> codes) {
+    /**
+     * Mirrors Iris's {@code loadExternalZipShaderpack}
+     * */
+    private Path findZipShadersDir(FileSystem zipSystem) throws IOException {
+        Path potentialShaderDir = zipSystem.getPath("shaders");
+        if (Files.exists(potentialShaderDir)) {
+            return potentialShaderDir;
+        }
+
+        Path root = zipSystem.getRootDirectories().iterator().next();
+        try (Stream<Path> stream = Files.walk(root)) {
+            return stream
+                    .filter(Files::isDirectory)
+                    .filter(path -> path.endsWith("shaders"))
+                    .findFirst()
+                    .orElse(potentialShaderDir);
+        }
+    }
+
+    private String getDescriptionFromShadersDir(Path shadersDir, List<String> codes, String shaderName) {
+        String description = getLangFileDescription(shadersDir.resolve("lang"), codes);
+        if (description == null || description.isEmpty()) {
+            debugLog("Shader description not found in lang files for shader: " + shaderName);
+            description = getPackJsonDescription(shadersDir.resolve("pack.json"));
+        }
+        return description;
+    }
+
+    /**
+     * Mirrors Iris's {@code LanguageMap}: lang file names are lowercased to get the language code,
+     * so {@code en_US.lang}, {@code En_uS.lang} and {@code en_us.lang} all match {@code en_us}.
+     * Yes this is annoying legacy jank...
+     */
+    private String getLangFileDescription(Path langDir, List<String> codes) {
+        if (!Files.isDirectory(langDir)) return null;
+
+        Map<String, Path> langFiles = new HashMap<>();
+        try (Stream<Path> stream = Files.list(langDir)) {
+            stream.filter(path -> !Files.isDirectory(path)).forEach(path -> {
+                String fileName = path.getFileName().toString().toLowerCase(Locale.ROOT);
+                if (fileName.endsWith(".lang")) {
+                    langFiles.put(fileName.substring(0, fileName.lastIndexOf('.')), path);
+                }
+            });
+        } catch (IOException e) {
+            debugLog("Error listing lang folder: " + langDir + ": " + e.getMessage());
+            return null;
+        }
+
         for (String code : codes) {
-            Path langPath = folderPath.resolve("shaders/lang/" + code + ".lang");
-            if (!Files.exists(langPath)) continue;
+            Path langPath = langFiles.get(code);
+            if (langPath == null) continue;
 
             try (InputStreamReader reader = new InputStreamReader(Files.newInputStream(langPath), StandardCharsets.UTF_8)) {
                 Properties properties = new Properties();
@@ -191,63 +222,16 @@ public class ShaderTooltipSystem implements ConfigManager.ConfigUpdateListener {
         return null;
     }
 
-    private String getLangFileDescriptionFromZip(ZipFile zipFile, List<String> codes) {
-        for (String code : codes) {
-            ZipEntry langEntry = zipFile.getEntry("shaders/lang/" + code + ".lang");
-            if (langEntry == null) continue;
-
-            try (InputStreamReader reader = new InputStreamReader(zipFile.getInputStream(langEntry), StandardCharsets.UTF_8)) {
-                Properties properties = new Properties();
-                properties.load(reader);
-                String value = properties.getProperty(SHADER_DESCRIPTION_KEY);
-                if (value != null && !value.isEmpty()) {
-                    return value;
-                }
-            } catch (IOException e) {
-                debugLog("Error reading lang entry from zip: " + e.getMessage());
-            }
-        }
-        return null;
-    }
-
-    private String getPackJsonDescriptionFromFolder(Path folderPath) {
-        Path packJsonPath = folderPath.resolve("shaders/pack.json");
+    private String getPackJsonDescription(Path packJsonPath) {
         if (!Files.exists(packJsonPath)) return null;
 
         try {
-            String content = new String(Files.readAllBytes(packJsonPath));
+            String content = new String(Files.readAllBytes(packJsonPath), StandardCharsets.UTF_8);
             return extractDescription(content);
         } catch (IOException e) {
-            debugLog("Error reading pack.json from folder: " + folderPath + ": " + e.getMessage());
+            debugLog("Error reading pack.json: " + packJsonPath + ": " + e.getMessage());
             return null;
         }
-    }
-
-    private String getPackJsonDescriptionFromZip(ZipFile zipFile, Path zipPath) {
-        ZipEntry packJsonEntry = zipFile.getEntry("shaders/pack.json");
-        if (packJsonEntry == null) return null;
-
-        try (InputStream packJsonStream = zipFile.getInputStream(packJsonEntry)) {
-            String content = readUtf8(packJsonStream);
-            return extractDescription(content);
-        } catch (IOException e) {
-            debugLog("Error reading pack.json from zip: " + zipPath + ": " + e.getMessage());
-            return null;
-        }
-    }
-
-    private String readUtf8(InputStream inputStream) throws IOException {
-        StringBuilder content = new StringBuilder();
-        char[] buffer = new char[2048];
-
-        try (InputStreamReader reader = new InputStreamReader(inputStream, StandardCharsets.UTF_8)) {
-            int charsRead;
-            while ((charsRead = reader.read(buffer)) != -1) {
-                content.append(buffer, 0, charsRead);
-            }
-        }
-
-        return content.toString();
     }
 
     private String extractDescription(String jsonContent) {
