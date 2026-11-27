@@ -120,8 +120,7 @@ jar.enabled = false
 shadowJar {
 	configurations = [project.configurations.shade]
 	from sourceSets.main.output
-	archiveClassifier.set('')
-	destinationDirectory.set(file("${rootProject.buildDir}/libs"))
+	archiveClassifier.set('shadow')
 
 	exclude 'META-INF/maven/**'
 	exclude 'META-INF/*.SF'
@@ -133,6 +132,17 @@ shadowJar {
 	from("../LICENSE") {
 		rename { "${it}_${project.base.archivesName.get()}.txt" }
 	}
+
+	minimize()
+}
+
+// The published jar. Shadow unpacks any jar it gets, so jarJar adds the bundled MixinExtras to the shadow jar
+tasks.named('jarJar') {
+	dependsOn shadowJar
+	from(zipTree(shadowJar.archiveFile))
+	duplicatesStrategy = DuplicatesStrategy.EXCLUDE
+	archiveClassifier.set('')
+	destinationDirectory.set(file("${rootProject.buildDir}/libs"))
 
 	manifest {
 		from(project(':common').tasks.jar.manifest)
@@ -146,8 +156,6 @@ shadowJar {
 			'MixinConfigs'          : 'iris_shader_folder.mixins.json'
 		])
 	}
-
-	minimize()
 }
 
 mixin {
@@ -156,14 +164,14 @@ mixin {
 }
 
 reobf {
-	shadowJar {}
+	jarJar {}
 }
 
 artifacts {
-	archives shadowJar
+	archives tasks.jarJar
 }
 
-build.dependsOn reobfShadowJar
+build.dependsOn 'reobfJarJar'
 
 tasks.named('jar') {
 	enabled = true
@@ -194,16 +202,19 @@ eclipse {
 tasks.whenTaskAdded { task ->
 	if (task.name == 'publishCurseforge') {
 		task.dependsOn rootProject.tasks.confirmPublish
+		// The file alone does not make the upload wait for the reobfuscation
+		task.dependsOn 'reobfJarJar'
 		task.onlyIf { !rootProject.ext.skipCurseforge }
 	}
 	if (task.name == 'publishModrinth') {
 		task.dependsOn rootProject.tasks.confirmPublish
+		task.dependsOn 'reobfJarJar'
 		task.onlyIf { !rootProject.ext.skipModrinth }
 	}
 }
 
 publishMods {
-	file = shadowJar.archiveFile
+	file = tasks.jarJar.archiveFile
 
 	changelog = rootProject.ext.readChangelog()
 
@@ -241,5 +252,5 @@ publishMods {
 
 tasks.named('publishMods').configure {
 	dependsOn rootProject.tasks.confirmPublish
-	dependsOn reobfShadowJar
+	dependsOn 'reobfJarJar'
 }
