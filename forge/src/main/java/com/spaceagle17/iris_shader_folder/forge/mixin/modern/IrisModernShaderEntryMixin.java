@@ -31,7 +31,13 @@ public class IrisModernShaderEntryMixin {
 
     @Unique
     private boolean isCurrentlyHovered;
-    
+
+    @Unique
+    private static boolean irisScrollsNames;
+
+    @Unique
+    private boolean recoloredLate;
+
     @Unique
     private static boolean componentMethodInitialized = false;
     @Unique
@@ -52,7 +58,7 @@ public class IrisModernShaderEntryMixin {
     private static void irisShaderFolder$debugLog(String message) {
         IrisShaderFolder.debugLog("[IrisModernShaderEntryMixin] " + message);
     }
-    
+
     @ModifyVariable(
         method = {
             "render",
@@ -77,11 +83,11 @@ public class IrisModernShaderEntryMixin {
         this.currentShaderNameRenamedPlain = renamedPlain;
         this.currentShaderNameRecolored = ShaderRecolorSystem.getInstance().recolorShaderName(renamedPlain);
 
-        return renamedPlain;
+        return irisScrollsNames ? this.currentShaderNameRecolored : renamedPlain;
     }
 
     /**
-     * "name" is read exactly 3 times in this method:
+     * Older Iris reads "name" exactly 3 times in this method:
      * the width check, the substring truncation, and here when it's added to the Component.literal(name)
      * Only this last read should see the recolored text
      */
@@ -101,6 +107,7 @@ public class IrisModernShaderEntryMixin {
         require = 0
     )
     private String recolorFinalNameVariable(String name) {
+        this.recoloredLate = true;
         try {
             return irisShaderFolder$recolorDisplayName(name);
         } catch (Throwable ignored) {
@@ -169,7 +176,7 @@ public class IrisModernShaderEntryMixin {
         this.isCurrentlyHovered = isHovered;
         return isHovered;
     }
-    
+
     @Inject(
         method = {
             "render",
@@ -183,6 +190,7 @@ public class IrisModernShaderEntryMixin {
         require = 0
     )
     private void afterRenderText(CallbackInfo ci) {
+        irisScrollsNames = !this.recoloredLate;
         try {
             if (!isCurrentlyHovered || currentShaderName == null) {
                 return;
@@ -252,9 +260,9 @@ public class IrisModernShaderEntryMixin {
                 componentMethodInitialized = false;
             }
         }
-        
+
         // If not initialized or cached approach failed, try to find a working method
-        
+
         // Define known classes and methods
         String[][] approaches = {
                 {"net.minecraft.class_2561", "method_43470"}, // Fabric modern
@@ -277,13 +285,13 @@ public class IrisModernShaderEntryMixin {
                 Method method = componentClass.getMethod(approach[1], String.class);
                 Object titleComponent = method.invoke(null, title);
                 Object bodyComponent = method.invoke(null, body);
-                
+
                 // Cache the successful method
                 cachedComponentClass = componentClass;
                 cachedComponentMethod = method;
                 useConstructor = false;
                 componentMethodInitialized = true;
-                
+
                 return new Object[]{titleComponent, bodyComponent};
             } catch (Exception ignored) {
                 // Try next approach
@@ -297,13 +305,13 @@ public class IrisModernShaderEntryMixin {
                 Constructor<?> constructor = componentClass.getConstructor(String.class);
                 Object titleComponent = constructor.newInstance(title);
                 Object bodyComponent = constructor.newInstance(body);
-                
+
                 // Cache the successful constructor
                 cachedComponentClass = componentClass;
                 cachedConstructor = constructor;
                 useConstructor = true;
                 componentMethodInitialized = true;
-                
+
                 return new Object[]{titleComponent, bodyComponent};
             } catch (Exception ignored) {
                 // Try next approach

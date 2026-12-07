@@ -33,6 +33,12 @@ public class IrisModernShaderEntryMixin {
     private boolean isCurrentlyHovered;
 
     @Unique
+    private static boolean irisScrollsNames;
+
+    @Unique
+    private boolean recoloredLate;
+
+    @Unique
     private static boolean componentMethodInitialized = false;
     @Unique
     private static Method cachedComponentMethod = null;
@@ -77,11 +83,11 @@ public class IrisModernShaderEntryMixin {
         this.currentShaderNameRenamedPlain = renamedPlain;
         this.currentShaderNameRecolored = ShaderRecolorSystem.getInstance().recolorShaderName(renamedPlain);
 
-        return renamedPlain;
+        return irisScrollsNames ? this.currentShaderNameRecolored : renamedPlain;
     }
 
     /**
-     * "name" is read exactly 3 times in this method:
+     * Older Iris reads "name" exactly 3 times in this method:
      * the width check, the substring truncation, and here when it's added to the Component.literal(name)
      * Only this last read should see the recolored text
      */
@@ -101,6 +107,7 @@ public class IrisModernShaderEntryMixin {
         require = 0
     )
     private String recolorFinalNameVariable(String name) {
+        this.recoloredLate = true;
         try {
             return irisShaderFolder$recolorDisplayName(name);
         } catch (Throwable ignored) {
@@ -183,6 +190,7 @@ public class IrisModernShaderEntryMixin {
         require = 0
     )
     private void afterRenderText(CallbackInfo ci) {
+        irisScrollsNames = !this.recoloredLate;
         try {
             if (!isCurrentlyHovered || currentShaderName == null) {
                 return;
